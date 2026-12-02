@@ -3,7 +3,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/HiramBenroth/PerplexForge/main/install.sh | bash
 #
-# Development build (the latest commit on the dev branch, for testing):
+# Development build (the latest commit on the dev branch, for testing). It installs as a
+# separate KiCad plugin, "PerplexForge DEV" (orange DEV icon), next to the release:
 #
 #   curl -fsSL https://raw.githubusercontent.com/HiramBenroth/PerplexForge/dev/install.sh | bash -s -- --dev
 #
@@ -84,9 +85,14 @@ if [ -n "$DEV" ]; then
     # lay it out like a release package: plugins/ = the KiCad plugin, plugins/julia/ = the Julia project
     mkdir -p "$TMP/pkg/plugins/julia/assets"
     cp -R "$SRC/kicad_plugin/." "$TMP/pkg/plugins/"
+    # the DEV plugin: its own KiCad plugin id, name and orange DEV icons (kicad_plugin/dev/)
+    if [ -d "$TMP/pkg/plugins/dev" ]; then
+        cp "$TMP/pkg/plugins/dev/"*.json "$TMP/pkg/plugins/dev/"*.png "$TMP/pkg/plugins/"
+        rm -rf "$TMP/pkg/plugins/dev"
+    fi
     cp "$SRC/Project.toml" "$SRC/LICENSE" "$TMP/pkg/plugins/julia/"
     cp -R "$SRC/src" "$SRC/bin" "$TMP/pkg/plugins/julia/"
-    for d in icons macos; do [ -d "$SRC/assets/$d" ] && cp -R "$SRC/assets/$d" "$TMP/pkg/plugins/julia/assets/"; done
+    for d in icons icons_dev macos; do [ -d "$SRC/assets/$d" ] && cp -R "$SRC/assets/$d" "$TMP/pkg/plugins/julia/assets/"; done
     # name the build after the last release plus a letter per commit since: v0.2.0a, v0.2.0b, …
     TAG=""
     REL_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$OWNER/$REPO/releases/latest" || true)"
@@ -124,7 +130,8 @@ fi
 # -- 3. Install into KiCad's plugin folder ------------------------------------
 step "Installing into KiCad"
 PLUGINS="${KICAD_DOCUMENTS_HOME:-$HOME/Documents/KiCad}/10.0/plugins"
-DEST="$PLUGINS/perplexforge"
+# the release and the DEV build are separate KiCad plugins in their own folders, side by side
+if [ -n "$DEV" ]; then DEST="$PLUGINS/perplexforge-dev"; else DEST="$PLUGINS/perplexforge"; fi
 mkdir -p "$PLUGINS"
 if [ -L "$DEST" ]; then rm "$DEST"            # a dev link: remove the link only
 elif [ -e "$DEST" ]; then rm -rf "$DEST"; fi
@@ -154,8 +161,13 @@ step "Installing PerplexForge's Julia packages (several minutes, once)"
 "$JULIA" --startup-file=no --project="$DEST/julia" -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()' </dev/null \
     || fail "Installing the Julia packages failed (see above). Check your internet connection and run this again."
 
-printf '\n\033[32mPerplexForge %s is installed.\033[0m\n' "$TAG"
-echo "Open a board in KiCad's PCB Editor and click the PerplexForge button on the toolbar."
+if [ -n "$DEV" ]; then
+    printf '\n\033[32mPerplexForge DEV %s is installed (next to the release, if you have it).\033[0m\n' "$TAG"
+    echo "Open a board in KiCad's PCB Editor and click the PerplexForge DEV button (orange DEV icon) on the toolbar."
+else
+    printf '\n\033[32mPerplexForge %s is installed.\033[0m\n' "$TAG"
+    echo "Open a board in KiCad's PCB Editor and click the PerplexForge button on the toolbar."
+fi
 echo "(The first click lets KiCad set up the plugin's Python environment; it needs internet once.)"
 echo "If the button is missing: PCB Editor > Preferences > Plugins, and make sure PerplexForge is shown."
 }

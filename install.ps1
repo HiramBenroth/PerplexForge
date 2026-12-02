@@ -2,7 +2,8 @@
 #
 #   irm https://raw.githubusercontent.com/HiramBenroth/PerplexForge/main/install.ps1 | iex
 #
-# Development builds (the latest commit on the dev branch, for testing):
+# Development builds (the latest commit on the dev branch, for testing). They install as a
+# separate KiCad plugin, "PerplexForge DEV" (orange DEV icon), next to the release:
 #
 #   irm https://raw.githubusercontent.com/HiramBenroth/PerplexForge/dev/install-dev.ps1 | iex
 #
@@ -75,9 +76,15 @@ if ($Dev) {
     $pkgPlugins = Join-Path $tmp "pkg\plugins"
     New-Item -ItemType Directory -Force -Path (Join-Path $pkgPlugins "julia\assets") | Out-Null
     Copy-Item (Join-Path $srcDir.FullName "kicad_plugin\*") $pkgPlugins -Recurse
+    # the DEV plugin: its own KiCad plugin id, name and orange DEV icons (kicad_plugin\dev\)
+    $devOverlay = Join-Path $pkgPlugins "dev"
+    if (Test-Path $devOverlay) {
+        Get-ChildItem $devOverlay -File | Where-Object { $_.Extension -in ".json", ".png" } | Copy-Item -Destination $pkgPlugins -Force
+        Remove-Item $devOverlay -Recurse -Force
+    }
     foreach ($f in "Project.toml", "LICENSE") { Copy-Item (Join-Path $srcDir.FullName $f) (Join-Path $pkgPlugins "julia") }
     foreach ($d in "src", "bin") { Copy-Item (Join-Path $srcDir.FullName $d) (Join-Path $pkgPlugins "julia") -Recurse }
-    foreach ($d in "icons", "macos") {
+    foreach ($d in "icons", "icons_dev", "macos") {
         $a = Join-Path $srcDir.FullName "assets\$d"
         if (Test-Path $a) { Copy-Item $a (Join-Path $pkgPlugins "julia\assets") -Recurse }
     }
@@ -117,7 +124,8 @@ if ($Dev) {
 Step "Installing into KiCad"
 $docsHome = if ($env:KICAD_DOCUMENTS_HOME) { $env:KICAD_DOCUMENTS_HOME } else { Join-Path ([Environment]::GetFolderPath("MyDocuments")) "KiCad" }
 $plugins = Join-Path $docsHome "10.0\plugins"
-$dest = Join-Path $plugins "perplexforge"
+# the release and the DEV build are separate KiCad plugins in their own folders, side by side
+$dest = Join-Path $plugins $(if ($Dev) { "perplexforge-dev" } else { "perplexforge" })
 New-Item -ItemType Directory -Force -Path $plugins | Out-Null
 if (Test-Path $dest) {
     $item = Get-Item $dest -Force
@@ -163,7 +171,12 @@ if ($LASTEXITCODE) { Fail "Installing the Julia packages failed (see above). Che
 
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""
-Write-Host "PerplexForge $label is installed." -ForegroundColor Green
-Write-Host "Open a board in KiCad's PCB Editor and click the PerplexForge button on the toolbar."
+if ($Dev) {
+    Write-Host "PerplexForge DEV $label is installed (next to the release, if you have it)." -ForegroundColor Green
+    Write-Host "Open a board in KiCad's PCB Editor and click the PerplexForge DEV button (orange DEV icon) on the toolbar."
+} else {
+    Write-Host "PerplexForge $label is installed." -ForegroundColor Green
+    Write-Host "Open a board in KiCad's PCB Editor and click the PerplexForge button on the toolbar."
+}
 Write-Host "(The first click lets KiCad set up the plugin's Python environment; it needs internet once.)"
 Write-Host "If the button is missing: PCB Editor > Preferences > Plugins, and make sure PerplexForge is shown."

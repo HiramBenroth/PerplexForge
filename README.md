@@ -18,7 +18,7 @@ A power- and signal-integrity workbench for **KiCad 10**. One click in the PCB E
 
 Findings are graded: nets with an impedance target, differential pairs and length-group members get errors and warnings; everything else is a note.
 
-**Reports**: one click writes `<board>.perplex-report.html`, a self-contained report of the DC, AC and SI results with 3D snapshots. Open it in any browser, or print it to PDF.
+**Reports**: the Report button opens the report builder: pick the sections, then build a list of 3D pictures, each with its own overlay, rail, copper layers, camera view and caption (or add whatever the 3D view shows). **Write report** saves `<board>.perplex-report.html`, a self-contained page you can open in any browser or print to PDF.
 
 Your board is never modified. The simulation setup is saved next to it as `<board>.perplex.json`.
 
@@ -57,7 +57,7 @@ If the button does nothing, look at `~/Documents/KiCad/10.0/plugins/perplexforge
 
 ### Development builds
 
-To test what's being worked on (the latest commit on the `dev` branch) on your real projects, install the development build instead. It installs into KiCad exactly like a release. Dev builds are named after the last release plus a letter for each commit since, so after `v0.2.0` come `v0.2.0a`, `v0.2.0b`, … (the commit is shown in the console).
+To test what's being worked on (the latest commit on the `dev` branch) on your real projects, install the development build. It installs as its own KiCad plugin, **PerplexForge DEV** (orange DEV icon, folder `plugins/perplexforge-dev`), next to the released PerplexForge, so you can keep both on the toolbar. Dev builds are named after the last release plus a letter for each commit since, so after `v0.2.0` come `v0.2.0a`, `v0.2.0b`, … (the commit is shown in the console).
 
 Windows (PowerShell):
 
@@ -71,7 +71,7 @@ macOS (Terminal):
 curl -fsSL https://raw.githubusercontent.com/HiramBenroth/PerplexForge/dev/install.sh | bash -s -- --dev
 ```
 
-Run the same command again to update to the newest dev commit. To go back to the released version, run the normal install command above.
+Run the same command again to update to the newest dev commit. To remove the DEV plugin, delete the `perplexforge-dev` folder from KiCad's plugin folder.
 
 <details>
 <summary>Other ways to install</summary>
@@ -92,7 +92,7 @@ The version you're running is shown in the window title and the top bar, e.g. `v
 3. **Analysis** tab: pick the simulation source, **Power integrity** (then **DC · IR drop** or **AC · PDN impedance**) or **Signal integrity**. Each analysis shows its **Configuration**, its own **▶ Run** button, what it draws on the copper, and its results.
    - Power integrity: click a part (in 3D or in the **Components** list) and **+ Add** an element in the Inspector: a VRM on the regulator or its output inductor, a sink on each load, and capacitors for AC. AC curves appear in the **PDN impedance** tab below the view.
    - Signal integrity needs no setup. Traces are coloured by impedance, by target or by reference type, and the **Signals** tables below the view list nets, pairs, cross-sections and findings. Click a finding to highlight it. Add impedance targets in the configuration (or `target *CLK* 50`) and length-match groups with `group add DDR_DQ 0.5 DQ*`.
-4. **Report** writes the HTML report; **Save** stores the setup next to the board. The camera presets and an overlay switcher are in the toolbar above the 3D view.
+4. **Report** opens the report builder (sections and pictures), which writes the HTML report; **Save** stores the setup next to the board. The camera presets and an overlay switcher are in the toolbar above the 3D view.
 
 Type `help` in the console for keyboard-friendly commands.
 

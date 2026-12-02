@@ -29,8 +29,13 @@ const DISPLAY_OPTS = ((:traces, "Traces",       ["Solid", "Wireframe", "Off"]),
                       (:pours,  "Copper pours", ["Solid", "Translucent", "Wireframe", "Off"]),
                       (:bodies, "Components",   ["Solid", "Wireframe", "Off"]))
 
+const DEV_ORANGE = RGBf(1.0, 0.54, 0.24)
 const ASSETS = normpath(joinpath(@__DIR__, "..", "assets"))
 asset_path(parts...) = joinpath(ASSETS, parts...)
+"Icon folder: the orange DEV set for development builds (when installed), else the normal one."
+const DEV_ICONS = Ref(false)
+icon_dir() = DEV_ICONS[] && isdir(asset_path("icons_dev")) ? asset_path("icons_dev") : asset_path("icons")
+icon_path(file) = joinpath(icon_dir(), file)
 
 "PNG as a Matrix{RGBA} (rows top → bottom), or nothing."
 load_png(path) = isfile(path) ? (try GLMakie.Makie.PNGFiles.load(path) catch; nothing end) : nothing
@@ -41,7 +46,7 @@ set (every size in assets/icons). Each PNG is loaded on its own, so one unreadab
 can't drop the whole set. Returns a message on failure, nothing on success.
 """
 function set_window_icon!(screen)
-    dir = asset_path("icons")
+    dir = icon_dir()
     isdir(dir) || return "icon folder missing: $dir"
     icons = Matrix{NTuple{4,UInt8}}[]
     bad = String[]
@@ -144,7 +149,8 @@ Commands:
   freq <Hz>   |   port <id>               3D map of |V| at a frequency for 1 A into a port
   dcset <cell_mm|temperature_c|via_plating_um|cu_thickness_um> <value>
   save                                    write <board>.perplex.json
-  report [open]                           write <board>.perplex-report.html (DC, AC and SI results; prints to PDF)
+  report [open|window]                    write <board>.perplex-report.html with the pictures set up in the
+                                          report window (Report button); prints to PDF
   recover                                 load unsaved changes from the last session
   show|hide <layer|outline|dielectric>    mode <traces|pads|vias|pours|bodies> <solid|translucent|wire|off>
   colorby <layer|class>                   zscale <1-20>
@@ -159,7 +165,10 @@ successful DC setup check. With `show = false` nothing is displayed (used for
 snapshots); the returned named tuple gives access to the figure, state and helpers.
 """
 function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing, startup_log = String[],
-                       block::Bool = false, show::Bool = true, version::AbstractString = "", commit::AbstractString = "")
+                       block::Bool = false, show::Bool = true, version::AbstractString = "", commit::AbstractString = "",
+                       dev::Bool = false)
+    DEV_ICONS[] = dev
+    appname = dev ? "PerplexForge DEV" : "PerplexForge"
     println("[viewer] Building geometry...")
     layers, unfilled = build_layers(board)
     zcu, slabs, diel_defined = stack_geometry(board, layers)
@@ -198,7 +207,7 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
     logo_ax = Axis(top[1, 1]; width = 48, height = 48, aspect = DataAspect(), backgroundcolor = :transparent)
     hidedecorations!(logo_ax); hidespines!(logo_ax)
     foreach(k -> (try deregister_interaction!(logo_ax, k) catch end), (:rectanglezoom, :scrollzoom, :dragpan, :limitreset))
-    logo = load_png(asset_path("icons", "icon_48.png"))           # shown 1:1 so it stays crisp
+    logo = load_png(icon_path("icon_48.png"))           # shown 1:1 so it stays crisp
     logo === nothing || image!(logo_ax, rotr90(logo); interpolate = false)
     tightlimits!(logo_ax)
     # The title never asks for width (tellwidth = false): it is shortened to fit instead, so a
@@ -212,9 +221,12 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
         budget = max(8, floor(Int, (W - 48 - 190 - 60) / 10.5))        # characters that fit at 19 pt bold
         dirty = st.setup.dirty ? "   ●  unsaved" : ""
         name = boardname
-        full = length("PerplexForge ") + length(version) + 5 + length(name) + length(dirty)
+        full = length(appname) + 1 + length(version) + 5 + length(name) + length(dirty)
         if full <= budget
-            title.text[] = rich("PerplexForge ", rich(version; color = :gray60, fontsize = 13, font = :regular), "  ·  " * name * dirty)
+            title.text[] = dev ?
+                rich("PerplexForge ", rich("DEV "; color = DEV_ORANGE), rich(version; color = :gray60, fontsize = 13, font = :regular),
+                     "  ·  " * name * dirty) :
+                rich("PerplexForge ", rich(version; color = :gray60, fontsize = 13, font = :regular), "  ·  " * name * dirty)
         else
             room = budget - length(dirty)
             name = length(name) <= room ? name : first(name, max(room - 1, 4)) * "…"
@@ -448,7 +460,7 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
     end
 
     # ── right dock: inspector / view ─────────────────────────────────────────
-    tabs_r = TabBar(GridLayout(right[1, 1]), [:inspector => "Inspector", :analysis => "Analysis", :report => "Report", :view => "View"])
+    tabs_r = TabBar(GridLayout(right[1, 1]), [:inspector => "Inspector", :analysis => "Analysis", :view => "View"])
     rpanel = DynPanel(GridLayout(right[2, 1]; valign = :top, tellheight = false))
     rowgap!(right, 8)
 
@@ -546,7 +558,6 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
             tab == :analysis  ? build_analysis_panel!(p, st; run_dc! = () -> run_dc!(), run_ac! = () -> run_ac!(),
                                                       run_si! = () -> run_si!(), select! = (s, a) -> select_analysis!(s, a),
                                                       maxrows = row_budget()) :
-            tab == :report    ? build_report_panel!(p, st; write! = () -> run_report!()) :
                                 build_view_panel!(p)
         end
     end
@@ -836,37 +847,24 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
         ran = Dict(:none => true, :dc => okr(dc), :ac => okr(ac) && st.ac_freq[] > 0, :si => okr(si))
         sections = Set(Symbol(k) for (k, _, need) in REPORT_SECTIONS if k in o.sections && ran[need])
         say("[report] Writing the report…")
-        prev_mode, prev_view = st.result_mode[], bs.view[]
+        prev_mode, prev_view, prev_net = st.result_mode[], bs.view[], st.result_net[]
         prev_on = Dict(n => st.layer_on[n][] for n in st.layer_names)
         images = Tuple{Symbol,String,String}[]
         dir = mktempdir()
-        caption(key) = key == "board" ? "Board copper" :
-            key == "dc_voltage" ? "DC voltage on $(shown_rail(st, dc))" :
-            key == "dc_drop" ? "IR drop (mV) on the simulated nets" :
-            key == "dc_density" ? "Current density (A/mm², log scale)" :
-            key == "ac_voltage" ? "AC |V| at $(format_si(st.ac_freq[], "Hz"))" :
-            key == "si_target" ? "Signal traces against their impedance targets (green ok, red outside, grey no target, magenta no reference); ◆ findings" :
-            key == "si_impedance" ? "Signal trace impedance (Zdiff where pairs run coupled), turbo scale $(join(round.(Int, si_overlay_range(si)), "–")) Ω" :
-            "Reference plane under each signal trace"
-        groups = Vector{String}[]
-        o.layout in ("combined", "both") && push!(groups, o.layers)
-        o.layout in ("per_layer", "both") && append!(groups, [[l] for l in o.layers])
         try
-            set_view!(bs, :top)
-            k = 0
-            for (key, sec, mode, _, need) in REPORT_PICTURES
-                (key in o.pictures && ran[need]) || continue
-                (sec == :board || sec in sections) || continue
-                st.result_mode[] = mode
-                for grp in groups
-                    for n in st.layer_names
-                        st.layer_on[n][] = n in grp
-                    end
-                    lay = length(grp) == length(st.layer_names) ? "all layers" :
-                          length(grp) == 1 ? "layer " * grp[1] : join(grp, ", ")
-                    k += 1
-                    push!(images, (sec, caption(key) * " · " * lay, capture_3d(joinpath(dir, "shot$k.png"))))
+            for (k, pic) in enumerate(o.pictures)
+                sec = picture_section(pic["overlay"])
+                (picture_ready(st, pic) && (sec == :board || sec in sections)) || continue
+                pic["overlay"] == "Voltage" && (st.result_net[] = isempty(pic["net"]) ? prev_net : pic["net"])
+                st.result_mode[] = pic["overlay"]
+                for n in st.layer_names
+                    st.layer_on[n][] = n in pic["layers"]
                 end
+                set_view!(bs, Symbol(pic["view"]))
+                cap = isempty(strip(pic["caption"])) ? default_caption(st, pic) : strip(pic["caption"])
+                pic["overlay"] == "SI impedance" && isempty(strip(pic["caption"])) &&
+                    (cap *= " · turbo scale $(join(round.(Int, si_overlay_range(si)), "–")) Ω")
+                push!(images, (sec, cap, capture_3d(joinpath(dir, "shot$k.png"))))
             end
         catch err
             say("[report] could not capture the 3D view: " * sprint(showerror, err))
@@ -874,6 +872,7 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
             for (n, v) in prev_on
                 st.layer_on[n][] = v
             end
+            st.result_net[] = prev_net
             st.result_mode[] = prev_mode
             set_view!(bs, prev_view)
         end
@@ -881,7 +880,7 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
         path = report_path(setup.board_file)
         try
             write_report(path; board, setup = st.setup, dc, ac, si, images, version, sections,
-                         logo = asset_path("icons", "icon_64.png"))
+                         logo = icon_path("icon_64.png"))
         catch err
             say("[report] ERROR: " * sprint(showerror, err))
             status.text[] = "Report failed (see console)"
@@ -899,8 +898,35 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
         end
         return path
     end
-    on(btn_report.clicks) do _
-        tabs_r.active[] == :report ? run_report!() : (tabs_r.active[] = :report)
+    # the report builder window (one at a time; the Report button brings it back)
+    report_win = Ref{Any}(nothing)
+    current_picture() = new_picture(st.result_mode[] in first.(OVERLAY_CHOICES) ? st.result_mode[] : "Off";
+                                    net = st.result_mode[] == "Voltage" ? st.result_net[] : "",
+                                    layers = [n for n in st.layer_names if st.layer_on[n][]],
+                                    view = bs.view[] in (:top, :bottom, :iso, :side) ? string(bs.view[]) : "top")
+    function open_report_window!(; show_it::Bool = show)
+        w = report_win[]
+        if w !== nothing && (w.screen === nothing || isopen(w.screen))
+            w.ctl.refresh!()
+            w.screen === nothing || (try GLMakie.GLFW.ShowWindow(w.screen.glscreen); GLMakie.GLFW.FocusWindow(w.screen.glscreen) catch end)
+            return w
+        end
+        rfig = with_theme(merge(WORKBENCH_THEME, theme_dark())) do
+            Figure(size = (1180, 640), backgroundcolor = RGBf(0.11, 0.11, 0.13))
+        end
+        ctl = build_report_window!(rfig, st; write! = () -> run_report!(), current! = current_picture)
+        rscreen = nothing
+        if show_it
+            rscreen = display(GLMakie.Screen(; title = "$appname report · " * boardname, focus_on_show = true), rfig)
+            set_window_icon!(rscreen)
+        end
+        report_win[] = (; fig = rfig, screen = rscreen, ctl)
+        return report_win[]
+    end
+    on(btn_report.clicks) do _; open_report_window!(); end
+    # keep the window's "not run" marks current
+    for o in (st.result, st.ac_result, st.si_result)
+        on(o) do _; report_win[] === nothing || report_win[].ctl.refresh!(); end
     end
 
     # ── console commands ─────────────────────────────────────────────────────
@@ -1178,7 +1204,8 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
             elseif cmd == "save"
                 do_save!()
             elseif cmd == "report"
-                run_report!(; open_it = !isempty(rest) && lowercase(rest[1]) == "open")
+                a = isempty(rest) ? "" : lowercase(rest[1])
+                a == "window" ? open_report_window!() : run_report!(; open_it = a == "open")
             elseif cmd == "recover"
                 do_recover!()
             elseif cmd == "show" || cmd == "hide"
@@ -1224,7 +1251,7 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
     end
 
     # ── startup ──────────────────────────────────────────────────────────────
-    say("PerplexForge $version workbench ready." * (isempty(commit) ? "" : "  Development build, commit $commit."))
+    say("$appname $version workbench ready." * (isempty(commit) ? "" : "  Development build, commit $commit."))
     foreach(l -> say(l), startup_log)
     say("Type 'help' for commands.  Left-drag orbit · right-drag pan · scroll zoom · click to select.")
     unfilled > 0 && say("NOTE: $unfilled pour(s) have no fill data and are drawn as boundaries only.")
@@ -1239,11 +1266,12 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
 
     screen = nothing
     if show
-        screen = display(GLMakie.Screen(; title = "PerplexForge $version · " * boardname), fig)
+        screen = display(GLMakie.Screen(; title = "$appname $version · " * boardname), fig)
         screen_ref[] = screen
         msg = set_window_icon!(screen)
         msg === nothing || say("NOTE: " * msg)
-        set_dock_icon!(asset_path("macos", "icon_1024.png"))
+        dock = asset_path("macos", dev ? "icon_1024_dev.png" : "icon_1024.png")
+        set_dock_icon!(isfile(dock) ? dock : asset_path("macos", "icon_1024.png"))
         try                                                # below this the layout can't fit
             GLMakie.GLFW.SetWindowSizeLimits(screen.glscreen, 960, 600, GLMakie.GLFW.DONT_CARE, GLMakie.GLFW.DONT_CARE)
         catch
@@ -1253,10 +1281,14 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
         set_view!(bs, :iso)
     end
     ui = (; fig, state = st, scene = bs, console, flush! = flush_ui!, check! = run_check!, dc! = run_dc!, ac! = run_ac!, si! = run_si!, report! = run_report!,
-          select! = select_analysis!,
+          select! = select_analysis!, report_window! = open_report_window!,
           tabs_bottom = tabs_b, zpanel, save! = do_save!,
           exec = exec, tabs_left = tabs_l, tabs_right = tabs_r, splitters, screen)
-    block && screen !== nothing && wait(screen)
+    if block && screen !== nothing
+        wait(screen)
+        w = report_win[]                                   # closing the workbench closes the report window too
+        w === nothing || w.screen === nothing || (try close(w.screen) catch end)
+    end
     return ui
 end
 

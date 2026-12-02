@@ -51,11 +51,12 @@ def project_version():
     return m.group(1) if m else "0.1.0"
 
 
-def add_tree(z, src, dest):
+def add_tree(z, src, dest, skip=()):
+    """Add a folder; `skip` = extra names to leave out (e.g. the DEV plugin overlay)."""
     for dirpath, dirnames, filenames in os.walk(src):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_NAMES)
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_NAMES and d not in skip)
         for fn in sorted(filenames):
-            if fn in SKIP_NAMES:
+            if fn in SKIP_NAMES or fn in skip:
                 continue
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, src).replace(os.sep, "/")
@@ -96,13 +97,14 @@ def main():
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("metadata.json", json.dumps(meta, indent=2, ensure_ascii=False))
         z.write(os.path.join(ROOT, "assets", "icons", "icon_64.png"), "resources/icon.png")
-        add_tree(z, os.path.join(ROOT, "kicad_plugin"), "plugins")
+        add_tree(z, os.path.join(ROOT, "kicad_plugin"), "plugins", skip={"dev"})          # dev/: DEV plugin overlay
         z.write(os.path.join(ROOT, "Project.toml"), "plugins/julia/Project.toml")
         z.write(os.path.join(ROOT, "LICENSE"), "plugins/julia/LICENSE")
         for sub in ("src", "bin"):
             add_tree(z, os.path.join(ROOT, sub), f"plugins/julia/{sub}")
         add_tree(z, os.path.join(ROOT, "assets", "icons"), "plugins/julia/assets/icons")
-        add_tree(z, os.path.join(ROOT, "assets", "macos"), "plugins/julia/assets/macos")
+        add_tree(z, os.path.join(ROOT, "assets", "macos"), "plugins/julia/assets/macos",
+                 skip={"icon_1024_dev.png", "icon_macos_dev.svg"})
         install_size = sum(i.file_size for i in z.infolist())
     data = buf.getvalue()
     os.makedirs(os.path.join(ROOT, "dist"), exist_ok=True)

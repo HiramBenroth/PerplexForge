@@ -85,6 +85,19 @@ function version_text()
 end
 
 """
+    is_dev_build() -> Bool
+
+A development build (the PerplexForge DEV plugin, or a source checkout): shown as
+"PerplexForge DEV" with the orange DEV icons. PERPLEXFORGE_DEV=0/1 overrides.
+"""
+function is_dev_build()
+    e = lowercase(strip(get(ENV, "PERPLEXFORGE_DEV", "")))
+    e in ("1", "yes", "true", "on") && return true
+    e in ("0", "no", "false", "off") && return false
+    return isfile(joinpath(ROOT, "DEV_VERSION")) || isfile(joinpath(ROOT, "DEV_COMMIT")) || isdir(joinpath(ROOT, ".git"))
+end
+
+"""
     run_workbench(filepath; on_simulate=nothing, block=false, show=true)
 
 Parse a KiCad board (printing a launch log), load its `<board>.perplex.json` setup if
@@ -124,7 +137,7 @@ function run_workbench(filepath::String; on_simulate = nothing, block::Bool = fa
     println("[boot   ] Launching workbench...")
 
     launch_viewer(board, setup; on_simulate = on_simulate, startup_log = log_lines, block = block, show = show,
-                  version = version_text(), commit = DEV_COMMIT_SHA[])
+                  version = version_text(), commit = DEV_COMMIT_SHA[], dev = is_dev_build())
     return board
 end
 
