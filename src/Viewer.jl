@@ -849,7 +849,8 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
         say("[report] Writing the report…")
         prev_mode, prev_view, prev_net = st.result_mode[], bs.view[], st.result_net[]
         prev_on = Dict(n => st.layer_on[n][] for n in st.layer_names)
-        images = Tuple{Symbol,String,String}[]
+        images = Tuple[]
+        shot_err = false
         dir = mktempdir()
         try
             for (k, pic) in enumerate(o.pictures)
@@ -862,12 +863,11 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
                 end
                 set_view!(bs, Symbol(pic["view"]))
                 cap = isempty(strip(pic["caption"])) ? default_caption(st, pic) : strip(pic["caption"])
-                pic["overlay"] == "SI impedance" && isempty(strip(pic["caption"])) &&
-                    (cap *= " · turbo scale $(join(round.(Int, si_overlay_range(si)), "–")) Ω")
-                push!(images, (sec, cap, capture_3d(joinpath(dir, "shot$k.png"))))
+                push!(images, (sec, cap, capture_3d(joinpath(dir, "shot$k.png")), overlay_legend(st, pic["layers"])))
             end
         catch err
-            say("[report] could not capture the 3D view: " * sprint(showerror, err))
+            shot_err = true
+            say("[report] ERROR: could not capture the 3D view: " * sprint(showerror, err))
         finally
             for (n, v) in prev_on
                 st.layer_on[n][] = v
@@ -887,7 +887,7 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
             return nothing
         end
         say("[report] Wrote $path")
-        status.text[] = "Report: $(basename(path))"
+        status.text[] = shot_err ? "Report written WITHOUT pictures (see console)" : "Report: $(basename(path))"
         if open_it
             try
                 cmd = Sys.iswindows() ? `cmd /c start "" $path` : Sys.isapple() ? `open $path` : `xdg-open $path`

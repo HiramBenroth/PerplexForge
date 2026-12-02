@@ -41,7 +41,7 @@ chip(ok::Bool, yes = "pass", no = "check") = "<span class=\"chip $(ok ? "ok" : "
 sevchip(s::Symbol) = "<span class=\"chip $(s == :error ? "bad" : s == :warning ? "warn" : "info")\">$(s == :info ? "note" : string(s))</span>"
 
 function table(io, head::Vector{String}, rows; right = Int[], cls = "")
-    print(io, "<table class=\"$cls\"><thead><tr>")
+    print(io, "<div class=\"scroll\"><table class=\"$cls\"><thead><tr>")
     for (i, h) in enumerate(head)
         print(io, "<th", i in right ? " class=\"r\"" : "", ">", hesc(h), "</th>")
     end
@@ -53,7 +53,7 @@ function table(io, head::Vector{String}, rows; right = Int[], cls = "")
         end
         print(io, "</tr>")
     end
-    println(io, "</tbody></table>")
+    println(io, "</tbody></table></div>")
 end
 
 const PORT_COLORS = ["#4fb0ff", "#ff9a33", "#62d36a", "#f06fd8", "#f2e05a", "#9a9aff"]
@@ -112,7 +112,7 @@ body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 system-ui
 main { max-width:1100px; margin:0 auto; padding:24px 16px 64px; }
 header { display:flex; align-items:center; gap:16px; margin-bottom:8px; }
 header img { width:48px; height:48px; }
-h1 { font-size:24px; margin:0; } h2 { font-size:18px; margin:32px 0 8px; border-bottom:1px solid var(--line); padding-bottom:6px; }
+header > div { min-width:0; } h1 { font-size:24px; margin:0; overflow-wrap:anywhere; } h2 { font-size:18px; margin:32px 0 8px; border-bottom:1px solid var(--line); padding-bottom:6px; }
 h3 { font-size:15px; margin:20px 0 6px; }
 .meta { color:var(--dim); font-size:13px; }
 .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; margin:16px 0; }
@@ -130,6 +130,16 @@ th { color:var(--dim); font-weight:600; background:var(--bg); } td.r, th.r { tex
 tr:last-child td { border-bottom:none; }
 figure { margin:10px 0 18px; } figure img { width:100%; border-radius:8px; border:1px solid var(--line); background:#000; }
 figcaption { color:var(--dim); font-size:12px; margin-top:4px; }
+.legend { margin-top:6px; font-size:12px; color:var(--dim); }
+.legend .t { color:var(--ink); font-weight:600; margin-bottom:3px; }
+.legend .bar { height:12px; border-radius:3px; border:1px solid var(--line); }
+.legend .ticks { position:relative; height:16px; margin:2px 0 0; font-variant-numeric:tabular-nums; }
+.legend .ticks span { position:absolute; transform:translateX(-50%); white-space:nowrap; }
+.legend .ticks span:first-child { transform:none; } .legend .ticks span:last-child { transform:translateX(-100%); }
+.legend .ticks span::before { content:""; position:absolute; left:50%; top:-3px; height:3px; border-left:1px solid var(--dim); }
+.legend .ticks span:first-child::before { left:0; } .legend .ticks span:last-child::before { left:auto; right:0; }
+.legend .key { display:flex; flex-wrap:wrap; gap:4px 14px; }
+.legend .sw { display:inline-block; width:12px; height:12px; border-radius:3px; vertical-align:-2px; margin-right:5px; }
 .grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:12px; }
 svg.plot { width:100%; height:auto; background:var(--card); border:1px solid var(--line); border-radius:8px; }
 svg.plot text { font-size:11px; fill:var(--dim); } svg.plot .grid { stroke:var(--line); } svg.plot .axis { font-size:12px; }
@@ -140,6 +150,31 @@ footer { margin-top:40px; color:var(--dim); font-size:12px; border-top:1px solid
                h2 { break-after:avoid; } figure { break-inside:avoid; } }
 """
 
+"Colour bar (with ticks) or colour key of a picture, as HTML; \"\" for none."
+function legend_html(lg)
+    lg === nothing && return ""
+    io = IOBuffer()
+    print(io, "<div class=\"legend\"><div class=\"t\">", hesc(lg.title), "</div>")
+    if lg.kind == :bar
+        n = length(lg.stops)
+        grad = join(("$(c) $(round(100 * (k - 1) / max(n - 1, 1); digits = 1))%" for (k, c) in enumerate(lg.stops)), ", ")
+        print(io, "<div class=\"bar\" style=\"background:linear-gradient(to right, ", grad, ")\"></div><div class=\"ticks\">")
+        for (x, t) in lg.ticks
+            print(io, "<span style=\"left:", round(100x; digits = 1), "%\">", hesc(t), "</span>")
+        end
+        print(io, "</div>")
+    else
+        print(io, "<div class=\"key\">")
+        for (c, t) in lg.items
+            print(io, "<span><span class=\"sw\" style=\"background:", c, "\"></span>", hesc(t), "</span>")
+        end
+        print(io, "</div>")
+    end
+    isempty(lg.note) || print(io, "<div>", hesc(lg.note), "</div>")
+    print(io, "</div>")
+    return String(take!(io))
+end
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Report
 # ─────────────────────────────────────────────────────────────────────────────
@@ -147,7 +182,9 @@ footer { margin-top:40px; color:var(--dim); font-size:12px; border-top:1px solid
     write_report(path; board, setup, dc, ac, si, images, version, logo) -> path
 
 `dc`, `ac`, `si` are results or `nothing`; `images` is a vector of
-`(section::Symbol, caption, png_path)`; `logo` an optional PNG path.
+`(section::Symbol, caption, png_path)` or `(section, caption, png_path, legend)`, where
+`legend` is what `overlay_legend` returns (drawn as a colour bar or key under the picture);
+`logo` an optional PNG path.
 """
 function write_report(path::AbstractString; board::BoardData, setup::SimSetup, dc = nothing, ac = nothing, si = nothing,
                       images = Tuple{Symbol,String,String}[], version::AbstractString = "", logo::AbstractString = "",
@@ -155,7 +192,7 @@ function write_report(path::AbstractString; board::BoardData, setup::SimSetup, d
     io = IOBuffer()
     name = basename(setup.board_file)
     img(p) = isfile(p) ? "data:image/png;base64," * base64(read(p)) : ""
-    figs(sec) = [(c, img(p)) for (s, c, p) in images if s == sec && isfile(p)]
+    figs(sec) = [(im[2], img(im[3]), length(im) >= 4 ? im[4] : nothing) for im in images if im[1] == sec && isfile(im[3])]
     dcok = dc !== nothing && dc.ok && :dc in sections
     acok = ac !== nothing && ac.ok && :ac in sections
     siok = si !== nothing && si.ok && :si in sections
@@ -163,7 +200,8 @@ function write_report(path::AbstractString; board::BoardData, setup::SimSetup, d
         fs = figs(sec)
         isempty(fs) && return
         print(io, "<div class=\"grid2\">")
-        foreach(f -> print(io, "<figure><img src=\"$(f[2])\" alt=\"$(hesc(f[1]))\"><figcaption>$(hesc(f[1]))</figcaption></figure>"), fs)
+        foreach(f -> print(io, "<figure><img src=\"$(f[2])\" alt=\"$(hesc(f[1]))\">", legend_html(f[3]),
+                               "<figcaption>$(hesc(f[1]))</figcaption></figure>"), fs)
         print(io, "</div>")
     end
 

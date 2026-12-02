@@ -555,6 +555,15 @@ end
     @test occursin("Signal integrity", part_html) && !occursin("DC analysis", part_html) && !occursin("AC analysis", part_html)
     @test !occursin("<h2>Stackup", part_html) && !occursin("class=\"cards\"", part_html)
     @test count("<figure>", part_html) == 2 && occursin("Copper F.Cu", part_html)
+    # colour bar / key under a picture
+    bar = (title = "DC voltage on +3V3", kind = :bar, stops = ["#000000", "#ffffff"], ticks = [(0.0, "3.29 V"), (1.0, "3.3 V")],
+           items = Tuple{String,String}[], note = "only +3V3")
+    keyl = (title = "Reference", kind = :key, stops = String[], ticks = Tuple{Float64,String}[], items = [("#ff0000", "stripline")], note = "")
+    lg_html = read(write_report(joinpath(dir, "l.html"); board = b, setup = s, dc,
+                                images = [(:dc, "V", png, bar), (:dc, "K", png, keyl), (:dc, "none", png)]), String)
+    @test occursin("linear-gradient(to right, #000000 0.0%, #ffffff 100.0%)", lg_html)
+    @test occursin("3.29 V", lg_html) && occursin("only +3V3", lg_html) && occursin("stripline", lg_html)
+    @test count("class=\"legend\"", lg_html) == 2 && count("<figure>", lg_html) == 3
     none_html = read(write_report(joinpath(dir, "n.html"); board = b, setup = s, dc, sections = Set{Symbol}()), String)
     @test occursin("No analysis sections were chosen", none_html)
     @test report_path("/a/b/board.kicad_pcb") == "/a/b/board.perplex-report.html"

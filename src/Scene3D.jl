@@ -13,7 +13,7 @@ using ..ACSolver: ac_map
 using ..SISolver: SIResult, impedance_of, si_overlay_range, piece_status, SI_KIND_LABEL
 
 export LayerData, build_layers, stack_geometry, board_bounds, BoardScene, build_scene!, set_view!,
-       refit_if_untouched!, pick_target, hover_info, layer_color, MAX_ZSCALE, SI_STATUS_COLORS, SI_KIND_COLORS
+       refit_if_untouched!, pick_target, hover_info, layer_color, overlay_legend, MAX_ZSCALE, SI_STATUS_COLORS, SI_KIND_COLORS
 
 const GB = GLMakie.Makie.GeometryBasics
 const MAX_ZSCALE = 20.0
@@ -805,6 +805,89 @@ function build_scene!(pos, st::UIState, layers::Vector{LayerData}, zcu, slabs, b
           st.si_result, st.si_issue)
 
     return BoardScene(ls, scene, cam, pickmap, bbox, raycast, Ref{Any}(nothing), Ref(:iso))
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Colour legends (for the report: what each colour of a picture means)
+# ─────────────────────────────────────────────────────────────────────────────
+hexc(c) = "#" * join(string(round(Int, 255 * clamp(Float64(x), 0, 1)); base = 16, pad = 2) for x in (c.r, c.g, c.b))
+
+"Tick label with enough digits to tell the ticks of a `span`-wide scale apart (unit in the title)."
+function tick_text(x, span)
+    d = span > 0 ? clamp(ceil(Int, -log10(span / 4)) + 1, 0, 6) : 3
+    t = string(round(x; digits = d))
+    return endswith(t, ".0") && d <= 1 ? t[1:end-2] : t
+end
+
+"Evenly spaced ticks (position 0…1, label) over lo…hi: five, or three when the labels are long."
+function lin_ticks(lo, hi)
+    mk(n) = [((k - 1) / (n - 1), tick_text(lo + (hi - lo) * (k - 1) / (n - 1), hi - lo)) for k in 1:n]
+    t = mk(5)
+    return maximum(length(x[2]) for x in t) > 6 ? mk(3) : t
+end
+
+"Display unit for values up to `hi`: (factor, unit), e.g. (1e3, \"mV\") for millivolts."
+function scaled_unit(hi, unit)
+    for (f, p) in ((1.0, ""), (1e3, "m"), (1e6, "µ"), (1e9, "n"))
+        abs(hi) * f >= 1 && return (f, p * unit)
+    end
+    return (1e12, "p" * unit)
+end
+
+"""
+    overlay_legend(st, layers) -> NamedTuple or nothing
+
+What the colours of the 3D view mean right now, for the layers shown: a colour bar
+`(title, kind = :bar, stops, ticks, note)` for a measured quantity, or a key
+`(title, kind = :key, items, note)` for categories. Ranges are the ones the view uses.
+"""
+function overlay_legend(st::UIState, layers = st.layer_names)
+    mode = st.result_mode[]
+    stops = [hexc(OVERLAY_CMAP[x]) for x in range(0, 1; length = 12)]
+    bar(title, ticks; note = "") = (title = title, kind = :bar, stops = stops, ticks = ticks, items = Tuple{String,String}[], note = note)
+    key(title, items; note = "") = (title = title, kind = :key, stops = String[], ticks = Tuple{Float64,String}[], items = items, note = note)
+    ok(r) = r !== nothing && r.ok
+    if mode == "Off" || !overlay_active(st)
+        st.color_by[] == "Net class" &&
+            return key("Copper colour: net class", [(hexc(CLASS_COLORS[c]), CLASS_LABELS[c]) for c in (:power, :ground, :digital, :unspecified)])
+        return key("Copper colour: layer", [(hexc(layer_color(n)), n) for n in layers])
+    elseif mode in ("Voltage", "IR drop", "Current density") && ok(st.result[])
+        res = st.result[]
+        rail = shown_rail(st, res)
+        lo, hi = overlay_range(res, mode; net = rail)
+        if mode == "Voltage"
+            return bar("DC voltage on $rail (V)", lin_ticks(lo, hi); note = "Only $rail is coloured; other copper is grey.")
+        elseif mode == "IR drop"
+            return bar("IR drop from each rail's nominal voltage (mV)", lin_ticks(0.0, hi))
+        else
+            dec = [lo * 10.0^k for k in 0:3]
+            ticks = [(clamp((log10(x) - log10(lo)) / (log10(hi) - log10(lo)), 0, 1), string(round(x; sigdigits = 3))) for x in dec]
+            return bar("DC current density (A/mm², log scale)", ticks; note = "Three decades below the peak; anything lower gets the bottom colour.")
+        end
+    elseif mode == AC_MODE && ok(st.ac_result[]) && st.ac_freq[] > 0
+        res = st.ac_result[]
+        p = clamp(st.ac_port[], 1, length(res.ports))
+        _, (lo, hi) = ac_map(res, p, st.ac_freq[])
+        f, u = scaled_unit(hi, "V")
+        return bar("AC |V| at $(format_si(st.ac_freq[], "Hz")) for 1 A into $(res.ports[p].id) ($(res.ports[p].ref)) ($u)",
+                   lin_ticks(f * lo, f * hi))
+    elseif is_si_mode(mode) && ok(st.si_result[])
+        res = st.si_result[]
+        sev = [(hexc(SEVERITY_COLORS[k]), "◆ " * l) for (k, l) in ((:error, "error"), (:warning, "warning"))]
+        if mode == "SI impedance"
+            lo, hi = si_overlay_range(res)
+            return bar("Signal trace impedance, Zdiff where pairs run coupled (Ω)", lin_ticks(lo, hi);
+                       note = "Magenta: no reference plane under the trace.")
+        elseif mode == "SI vs target"
+            return key("Signal traces against their impedance targets",
+                       vcat([(hexc(SI_STATUS_COLORS[k]), l) for (k, l) in ((:ok, "within target"), (:off, "outside target"),
+                                                                           (:none, "no target set"), (:noref, "no reference plane"))], sev))
+        else
+            return key("Reference plane under each signal trace",
+                       [(hexc(SI_KIND_COLORS[k]), SI_KIND_LABEL[k]) for k in (:microstrip, :stripline, :embedded, :none)])
+        end
+    end
+    return nothing
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
