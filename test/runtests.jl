@@ -295,6 +295,40 @@ end
     @test 3.2 < r.sinks[1].v < 3.3
 end
 
+@testset "custom pads (primitives) carry current" begin
+    # KiCad "custom" pad: a tiny anchor plus a polygon primitive; the trace ends on the polygon, far from the anchor
+    src = """(pad "1" smd custom (at 0 0) (size 0.005 0.005) (layers "F.Cu" "F.Mask") (net "+3V3")
+             (options (clearance outline) (anchor circle))
+             (primitives (gr_poly (pts (xy -0.5 -0.5) (xy 1.5 -0.5) (xy 1.5 0.5) (xy -0.5 0.5)) (width 0.1) (fill yes))
+                         (gr_rect (start -0.2 0.4) (end 0.2 1.2) (width 0) (fill yes))))"""
+    prims = BP.custom_primitives(src)
+    @test length(prims) == 2 && length(prims[1]) == 4 && prims[2][3] == (0.2, 1.2)
+    cp = BP.Pad("1", "smd", "custom", BP.Point(0, -2.5), 0.0, 0.005, 0.005, 0.0, ["F.Cu"], "+3V3", prims)
+    @test PFCore.Geometry.pad_halfsize(cp) == (1.5, 1.2)
+    comps = [part("U1", 2, 5.5, [pad("1", 0, -2.5, 1, 1, "+3V3"), pad("2", 0, 2.5, 1, 4, "GND")]),
+             part("U2", 26, 5.5, [cp, pad("2", 0, 2.5, 1, 4, "GND")])]
+    tr = [BP.Trace(BP.Point(2, 3), BP.Point(27.3, 3), 0.5, "F.Cu", "+3V3")]
+    b = testboard(comps = comps, traces = tr, zones = [zone("F.Cu", "GND", rectpts(1, 6, 29, 10))])
+    r = solve_dc(b, testsetup(b))
+    @test r.ok && length(r.sinks) == 1
+    @test !any(occursin("ignored", m) for m in r.messages)
+    @test 3.2 < r.sinks[1].vpos < 3.3
+end
+
+@testset "mesh: a via in the middle of a trace is connected" begin
+    # +3V3 on F.Cu to x = 14; the via sits halfway along that trace and feeds a B.Cu trace to the sink
+    comps = [part("U1", 2, 5.5, [pad("1", 0, -2.5, 1, 1, "+3V3"), pad("2", 0, 2.5, 1, 4, "GND")]),
+             part("U2", 28, 5.5, [pad("1", 0, -2.5, 1, 1, "+3V3"; layer = "B.Cu"), pad("2", 0, 2.5, 1, 4, "GND")])]
+    tr = [BP.Trace(BP.Point(2, 3), BP.Point(20, 3), 0.5, "F.Cu", "+3V3"),
+          BP.Trace(BP.Point(14, 3), BP.Point(28, 3), 0.5, "B.Cu", "+3V3")]
+    vias = [BP.Via(BP.Point(14, 3), 0.6, 0.3, ["F.Cu", "B.Cu"], "+3V3")]
+    b = testboard(comps = comps, traces = tr, vias = vias, zones = [zone("F.Cu", "GND", rectpts(1, 6, 29, 10))])
+    r = solve_dc(b, testsetup(b))
+    @test r.ok && length(r.sinks) == 1
+    @test !any(occursin("ignored", m) for m in r.messages)
+    @test 3.2 < r.sinks[1].vpos < 3.3
+end
+
 @testset "AC: low frequency matches DC" begin
     b = testboard(comps = strip_parts(), zones = strip_zones())
     s = testsetup(b)

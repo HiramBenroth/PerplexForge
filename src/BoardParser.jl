@@ -56,7 +56,10 @@ struct Pad
     rratio::Float64           # roundrect corner ratio
     layers::Vector{String}    # e.g. ["F.Cu","F.Paste","F.Mask"] or ["*.Cu", ...]
     net_name::String
+    prims::Vector{Vector{Tuple{Float64,Float64}}}   # custom-pad copper polygons, pad frame (empty otherwise)
 end
+Pad(num, typ, shape, pos, angle, sx, sy, rr, layers, net) =
+    Pad(num, typ, shape, pos, angle, sx, sy, rr, layers, net, Vector{Tuple{Float64,Float64}}[])
 
 struct Component
     ref::String
@@ -276,15 +279,64 @@ function parse_components(content::String, idmap::Dict{Int,String})
             sy = size_m !== nothing ? parse(Float64, size_m.captures[2]) : 0.0
 
             rr = num_of(pad_body, "roundrect_rratio", 0.25)
+            shape = string(pm.captures[3])
+            prims = shape == "custom" ? custom_primitives(pad_body) : Vector{Tuple{Float64,Float64}}[]
 
-            push!(pads, Pad(string(pm.captures[1]), string(pm.captures[2]), string(pm.captures[3]),
+            push!(pads, Pad(string(pm.captures[1]), string(pm.captures[2]), shape,
                             Point(px, py), pa, sx, sy, rr, layers_of(pad_body),
-                            net_name(pad_body, idmap)))
+                            net_name(pad_body, idmap), prims))
         end
 
         push!(components, Component(ref, string(fp_name), value, Point(x, y), angle, layer, pads))
     end
     return components
+end
+
+"""
+Copper shapes of a custom pad (its `primitives`), as polygons in the pad's own frame
+(unrotated, relative to the pad anchor). Polygons, rectangles, circles and lines/arcs
+(as strokes of their width) are read; a polygon's outline width grows it by half that width,
+which is ignored here (it is usually ≤ 0.1 mm).
+"""
+function custom_primitives(pad_body::AbstractString)
+    out = Vector{Tuple{Float64,Float64}}[]
+    pr = child_blocks(pad_body, "primitives")
+    isempty(pr) && return out
+    pr = pr[1]
+    num(m, k) = parse(Float64, m.captures[k])
+    for blk in child_blocks(pr, "gr_poly")
+        pts = [(num(m, 1), num(m, 2)) for m in eachmatch(r"\(xy\s+([-\d.eE+]+)\s+([-\d.eE+]+)\)", blk)]
+        length(pts) >= 3 && push!(out, pts)
+    end
+    for blk in child_blocks(pr, "gr_rect")
+        a, b = xy_of(blk, "start"), xy_of(blk, "end")
+        (a === nothing || b === nothing) && continue
+        push!(out, [(a.x, a.y), (b.x, a.y), (b.x, b.y), (a.x, b.y)])
+    end
+    for blk in child_blocks(pr, "gr_circle")
+        c, e = xy_of(blk, "center"), xy_of(blk, "end")
+        (c === nothing || e === nothing) && continue
+        r = hypot(e.x - c.x, e.y - c.y) + (occursin(r"\(fill\s+(yes|solid)", blk) ? 0.0 : num_of(blk, "width") / 2)
+        r > 0 && push!(out, [(c.x + r * cos(2π * k / 20), c.y + r * sin(2π * k / 20)) for k in 0:19])
+    end
+    function stroke!(a, b, w)
+        d = hypot(b[1] - a[1], b[2] - a[2]); (d < 1e-9 || w <= 0) && return
+        nx, ny = -(b[2] - a[2]) / d * w / 2, (b[1] - a[1]) / d * w / 2
+        push!(out, [(a[1] + nx, a[2] + ny), (b[1] + nx, b[2] + ny), (b[1] - nx, b[2] - ny), (a[1] - nx, a[2] - ny)])
+    end
+    for blk in child_blocks(pr, "gr_line")
+        a, b = xy_of(blk, "start"), xy_of(blk, "end")
+        (a === nothing || b === nothing) || stroke!((a.x, a.y), (b.x, b.y), num_of(blk, "width"))
+    end
+    for blk in child_blocks(pr, "gr_arc")
+        a, m, b = xy_of(blk, "start"), xy_of(blk, "mid"), xy_of(blk, "end")
+        (a === nothing || m === nothing || b === nothing) && continue
+        pts = arc_points(a, m, b; n = 8)
+        for i in 1:length(pts)-1
+            stroke!((pts[i].x, pts[i].y), (pts[i+1].x, pts[i+1].y), num_of(blk, "width"))
+        end
+    end
+    return out
 end
 
 function parse_traces(content::String, idmap::Dict{Int,String})

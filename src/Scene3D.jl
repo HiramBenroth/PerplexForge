@@ -104,8 +104,16 @@ function build_layers(board::BoardData)
     for c in board.components, p in c.pads
         (p.size_x <= 0 || p.size_y <= 0) && continue
         cx, cy = pad_center(c, p)
-        ring = pad_ring(p, cx, cy)
-        for L in data
+        rings = [pad_ring(p, cx, cy)]
+        # custom pads: each primitive polygon, split into triangles (the pad meshes are drawn as convex fans)
+        for (k, (xs, ys)) in enumerate(pad_polygons(c, p))
+            k == 1 && continue
+            ring = [P(x, y) for (x, y) in zip(xs, ys)]
+            for (a, b, d) in earclip(ring)
+                push!(rings, [ring[a], ring[b], ring[d]])
+            end
+        end
+        for L in data, ring in rings
             pad_on(p.layers, L.name) && add!(L.pads, ring, p.net_name, c.ref)
         end
     end
@@ -318,8 +326,9 @@ function body_box(c::Component)
     for p in c.pads
         (p.size_x <= 0 || p.size_y <= 0) && continue
         θ = deg2rad(p.angle - c.angle)                   # pad orientation in the footprint frame
-        hx = (abs(p.size_x * cos(θ)) + abs(p.size_y * sin(θ))) / 2
-        hy = (abs(p.size_x * sin(θ)) + abs(p.size_y * cos(θ))) / 2
+        sx, sy = pad_halfsize(p)
+        hx = abs(sx * cos(θ)) + abs(sy * sin(θ))
+        hy = abs(sx * sin(θ)) + abs(sy * cos(θ))
         x0 = min(x0, p.local_pos.x - hx); x1 = max(x1, p.local_pos.x + hx)
         y0 = min(y0, p.local_pos.y - hy); y1 = max(y1, p.local_pos.y + hy)
     end

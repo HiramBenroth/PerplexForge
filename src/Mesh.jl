@@ -156,11 +156,10 @@ Pads are bucketed on a 5 mm grid so large boards stay fast. Returns the number o
 function via_in_pad_ties!(m::Mesh, padrec, viarec)
     bucket = Dict{Tuple{Int,Int},Vector{Any}}()
     key(x, y) = (floor(Int, x / 5), floor(Int, y / 5))
-    for rec in values(padrec)
-        isempty(rec.xs) && continue
-        x0, x1 = extrema(rec.xs); y0, y1 = extrema(rec.ys)
+    for rec in values(padrec), (xs, ys) in rec.polys
+        x0, x1 = extrema(xs); y0, y1 = extrema(ys)
         for bi in key(x0, y0)[1]:key(x1, y1)[1], bj in key(x0, y0)[2]:key(x1, y1)[2]
-            push!(get!(bucket, (bi, bj), Any[]), rec)
+            push!(get!(bucket, (bi, bj), Any[]), (anchors = rec.anchors, xs = xs, ys = ys))
         end
     end
     ntied = 0
@@ -253,18 +252,21 @@ function build_mesh(board::BoardData, setup::SimSetup; h::Float64 = 0.0, auto_di
     for (ci, c) in enumerate(board.components), (pi, p) in enumerate(c.pads)
         ni = get(netidx, p.net_name, Int32(0)); ni == 0 && continue
         cx, cy = pad_center(c, p)
-        xs, ys = (p.size_x > 0 && p.size_y > 0) ? pad_polygon(c, p) : (Float64[], Float64[])
+        polys = pad_polygons(c, p)
         cells = Tuple{Int,Int,Int}[]
         anc = Anchor[]
         for (li, ln) in enumerate(layers)
             pad_on(p.layers, ln) || continue
             tmp = Tuple{Int,Int}[]
-            fill_polygon!(netcell[li], g, xs, ys, ni, tmp)
+            for (xs, ys) in polys
+                fill_polygon!(netcell[li], g, xs, ys, ni, tmp)
+            end
             append!(cells, ((li, i, j) for (i, j) in tmp))
             push!(anc, anchor!(anchors, netcell, g, li, cx, cy, ni))
         end
         isempty(anc) && continue
-        padrec[(ci, pi)] = (cells = cells, anchors = anc, drill = 0.6 * min(p.size_x, p.size_y), xs = xs, ys = ys)
+        hx, hy = pad_halfsize(p)
+        padrec[(ci, pi)] = (cells = cells, anchors = anc, drill = 1.2 * min(hx, hy), polys = polys)
     end
 
     viarec = NamedTuple[]
@@ -390,8 +392,8 @@ function build_mesh(board::BoardData, setup::SimSetup; h::Float64 = 0.0, auto_di
             push!(get!(targets, (a.layer, bi, bj), Any[]), (net = a.net, node = a.node, xs = xs, ys = ys))
         end
     end
-    for rec in values(padrec), a in rec.anchors
-        isempty(rec.xs) || add_target!(a, rec.xs, rec.ys)
+    for rec in values(padrec), a in rec.anchors, (xs, ys) in rec.polys
+        add_target!(a, xs, ys)
     end
     for vr in viarec, a in vr.anchors
         xs, ys = circle_polygon(vr.x, vr.y, 0.5 * max(vr.size, vr.drill))
@@ -418,12 +420,28 @@ function build_mesh(board::BoardData, setup::SimSetup; h::Float64 = 0.0, auto_di
         piece = len / ns
         gseg = (w * 1e-3) * (tmm[li] * 1e-3) / (ρ * piece * 1e-3)
         prev, px, py = a, xa, ya
+        chain = Int[a]
         for k in 1:ns
             qx, qy = xa + (xb - xa) * k / ns, ya + (yb - ya) * k / ns
             nxt = k == ns ? b : newnode!(m, ni)
             edge!(m, prev, nxt, gseg, BR_TRACE; layer = li, p1 = piece, p2 = w)
             push!(m.tsegs, (layer = li, xa = px, ya = py, xb = qx, yb = qy, net = ni, w = w, a = prev, b = nxt, g = gseg))
+            push!(chain, nxt)
             prev, px, py = nxt, qx, qy
+        end
+        # pads / vias the trace runs over (not just ends on): tie them to the nearest trace node
+        seen = Set{Int}((a, b))
+        ux, uy = (xb - xa) / len, (yb - ya) / len
+        for bi in floor(Int, min(xa, xb) / 5):floor(Int, max(xa, xb) / 5),
+            bj in floor(Int, min(ya, yb) / 5):floor(Int, max(ya, yb) / 5), t in get(targets, (li, bi, bj), Any[])
+            (t.net == ni && !(t.node in seen)) || continue
+            cx, cy = sum(t.xs) / length(t.xs), sum(t.ys) / length(t.ys)
+            s_ = (cx - xa) * ux + (cy - ya) * uy
+            (0 < s_ < len) || continue
+            fx, fy = xa + ux * s_, ya + uy * s_
+            (abs((cx - xa) * uy - (cy - ya) * ux) <= w / 2 || inpolygon(fx, fy, t.xs, t.ys)) || continue
+            push!(seen, t.node)
+            edge!(m, chain[round(Int, s_ / piece) + 1], t.node, G_TIE, BR_TIE)
         end
     end
 

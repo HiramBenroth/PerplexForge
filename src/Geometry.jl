@@ -5,7 +5,7 @@ module Geometry
 
 using ..BoardParser: BoardData, Pad, Component
 
-export rot, pad_shape, pad_center, pad_polygon, pad_on, circle_polygon, layer_sort_key, copper_layers,
+export rot, pad_shape, pad_center, pad_polygon, pad_polygons, pad_halfsize, pad_on, circle_polygon, layer_sort_key, copper_layers,
        stack_geometry, copper_thickness, board_extent
 
 "KiCad rotation of a local offset by `deg` (counter-clockwise on screen, Y down)."
@@ -53,6 +53,34 @@ function pad_polygon(c::Component, p::Pad)
         push!(xs, cx + rx); push!(ys, cy + ry)
     end
     return xs, ys
+end
+
+"""
+All copper outlines of a pad, absolute: [(xs, ys), …]. A normal pad has one; a custom pad
+has its anchor shape plus each of its primitives.
+"""
+function pad_polygons(c::Component, p::Pad)
+    out = Tuple{Vector{Float64},Vector{Float64}}[]
+    (p.size_x > 0 && p.size_y > 0) && push!(out, pad_polygon(c, p))
+    cx, cy = pad_center(c, p)
+    for poly in p.prims
+        xs = Float64[]; ys = Float64[]
+        for (x, y) in poly
+            rx, ry = rot(x, y, p.angle)
+            push!(xs, cx + rx); push!(ys, cy + ry)
+        end
+        push!(out, (xs, ys))
+    end
+    return out
+end
+
+"Half width / height of a pad's copper in its own frame (custom primitives included)."
+function pad_halfsize(p::Pad)
+    hx, hy = p.size_x / 2, p.size_y / 2
+    for poly in p.prims, (x, y) in poly
+        hx = max(hx, abs(x)); hy = max(hy, abs(y))
+    end
+    return hx, hy
 end
 
 "Is a pad with layer list `pl` present on copper layer `lname`?"

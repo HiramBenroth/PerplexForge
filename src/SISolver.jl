@@ -753,7 +753,7 @@ function solve_si(board::BoardData, setup::SimSetup; settings::SISettings = si_s
         x, y = pad_center(c, pd)
         for k in 1:L
             pad_on(pd.layers, layers[k]) && push!(get!(terminals, (pd.net_name, k), NTuple{3,Float64}[]),
-                                                  (x, y, max(pd.size_x, pd.size_y) / 2))
+                                                  (x, y, maximum(pad_halfsize(pd))))
         end
     end
     near_terminal(net, k, x, y) = any(hypot(x - tx, y - ty) <= tr + 0.3 for (tx, ty, tr) in get(terminals, (net, k), ()))
