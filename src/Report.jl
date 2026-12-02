@@ -150,14 +150,22 @@ footer { margin-top:40px; color:var(--dim); font-size:12px; border-top:1px solid
 `(section::Symbol, caption, png_path)`; `logo` an optional PNG path.
 """
 function write_report(path::AbstractString; board::BoardData, setup::SimSetup, dc = nothing, ac = nothing, si = nothing,
-                      images = Tuple{Symbol,String,String}[], version::AbstractString = "", logo::AbstractString = "")
+                      images = Tuple{Symbol,String,String}[], version::AbstractString = "", logo::AbstractString = "",
+                      sections = Set([:summary, :stackup, :dc, :ac, :si]))
     io = IOBuffer()
     name = basename(setup.board_file)
     img(p) = isfile(p) ? "data:image/png;base64," * base64(read(p)) : ""
     figs(sec) = [(c, img(p)) for (s, c, p) in images if s == sec && isfile(p)]
-    dcok = dc !== nothing && dc.ok
-    acok = ac !== nothing && ac.ok
-    siok = si !== nothing && si.ok
+    dcok = dc !== nothing && dc.ok && :dc in sections
+    acok = ac !== nothing && ac.ok && :ac in sections
+    siok = si !== nothing && si.ok && :si in sections
+    function gallery(sec)
+        fs = figs(sec)
+        isempty(fs) && return
+        print(io, "<div class=\"grid2\">")
+        foreach(f -> print(io, "<figure><img src=\"$(f[2])\" alt=\"$(hesc(f[1]))\"><figcaption>$(hesc(f[1]))</figcaption></figure>"), fs)
+        print(io, "</div>")
+    end
 
     println(io, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
@@ -170,38 +178,47 @@ function write_report(path::AbstractString; board::BoardData, setup::SimSetup, d
             length(board.nets), length(board.components), length(board.traces), length(board.vias))
 
     # ── summary cards
-    print(io, "<div class=\"cards\">")
-    if dcok
-        w = isempty(dc.sinks) ? nothing : dc.sinks[argmax([s.pct for s in dc.sinks])]
-        print(io, "<div class=\"card\"><div class=\"k\">DC · IR drop</div><div class=\"v\">",
-              w === nothing ? "no sinks" : @sprintf("%.2f %%", w.pct), "</div><div class=\"meta\">",
-              w === nothing ? "" : hesc("worst sink $(w.id) $(w.ref) on $(w.net_pos), −$(num(w.drop_mV)) mV"), " ",
-              w === nothing ? "" : chip(w.pct < 3), "</div></div>")
+    if !(dcok || acok || siok)
+        anyres = any(r -> r !== nothing && r.ok, (dc, ac, si))
+        println(io, "<p class=\"note\">", anyres ? "No analysis sections were chosen for this report." :
+                    "No results yet. Run an analysis first.", "</p>")
     end
-    if acok
-        bad = count(p -> !isempty(target_violations(ac.freqs, p.Z, p.target)), ac.ports)
-        print(io, "<div class=\"card\"><div class=\"k\">AC · PDN impedance</div><div class=\"v\">$(length(ac.ports) - bad) / $(length(ac.ports))</div>",
-              "<div class=\"meta\">ports within target ", chip(bad == 0), "</div></div>")
+    if :summary in sections && (dcok || acok || siok)
+        print(io, "<div class=\"cards\">")
+        if dcok
+            w = isempty(dc.sinks) ? nothing : dc.sinks[argmax([s.pct for s in dc.sinks])]
+            print(io, "<div class=\"card\"><div class=\"k\">DC · IR drop</div><div class=\"v\">",
+                  w === nothing ? "no sinks" : @sprintf("%.2f %%", w.pct), "</div><div class=\"meta\">",
+                  w === nothing ? "" : hesc("worst sink $(w.id) $(w.ref) on $(w.net_pos), −$(num(w.drop_mV)) mV"), " ",
+                  w === nothing ? "" : chip(w.pct < 3), "</div></div>")
+        end
+        if acok
+            bad = count(p -> !isempty(target_violations(ac.freqs, p.Z, p.target)), ac.ports)
+            print(io, "<div class=\"card\"><div class=\"k\">AC · PDN impedance</div><div class=\"v\">$(length(ac.ports) - bad) / $(length(ac.ports))</div>",
+                  "<div class=\"meta\">ports within target ", chip(bad == 0), "</div></div>")
+        end
+        if siok
+            ne = count(i -> i.severity == :error, si.issues); nw = count(i -> i.severity == :warning, si.issues)
+            nbad = count(p -> !(p.z_ok && p.skew_ok), si.pairs)
+            print(io, "<div class=\"card\"><div class=\"k\">SI · findings</div><div class=\"v\">$ne errors · $nw warnings</div>",
+                  "<div class=\"meta\">$(count(i -> i.severity == :info, si.issues)) notes on nets without targets ", chip(ne == 0), "</div></div>")
+            isempty(si.pairs) || print(io, "<div class=\"card\"><div class=\"k\">SI · differential pairs</div><div class=\"v\">",
+                                       "$(length(si.pairs) - nbad) / $(length(si.pairs))</div><div class=\"meta\">pairs within impedance and skew ",
+                                       chip(nbad == 0), "</div></div>")
+        end
+        println(io, "</div>")
     end
-    if siok
-        ne = count(i -> i.severity == :error, si.issues); nw = count(i -> i.severity == :warning, si.issues)
-        nbad = count(p -> !(p.z_ok && p.skew_ok), si.pairs)
-        print(io, "<div class=\"card\"><div class=\"k\">SI · findings</div><div class=\"v\">$ne errors · $nw warnings</div>",
-              "<div class=\"meta\">$(count(i -> i.severity == :info, si.issues)) notes on nets without targets ", chip(ne == 0), "</div></div>")
-        isempty(si.pairs) || print(io, "<div class=\"card\"><div class=\"k\">SI · differential pairs</div><div class=\"v\">",
-                                   "$(length(si.pairs) - nbad) / $(length(si.pairs))</div><div class=\"meta\">pairs within impedance and skew ",
-                                   chip(nbad == 0), "</div></div>")
-    end
-    (dcok || acok || siok) || print(io, "<div class=\"card\"><div class=\"k\">No results</div><div class=\"meta\">Run an analysis first.</div></div>")
-    println(io, "</div>")
 
     # ── stackup
-    stk = si_stack(board)
-    println(io, "<h2>Stackup</h2>")
-    stk.defined || println(io, "<p class=\"note\">", hesc(first(stk.notes)), "</p>")
-    rows = [[hesc(it.name), string(it.kind), num(it.t * 1000, "%.1f"), it.kind == :copper ? "" : num(it.εr, "%.2f"),
-             it.kind == :copper || it.tanδ == 0 ? "" : num(it.tanδ, "%.3f")] for it in stk.items]
-    print(io, "<div class=\"scroll\">"); table(io, ["Layer", "Type", "Thickness µm", "εr", "tan δ"], rows; right = [3, 4, 5]); print(io, "</div>")
+    if :stackup in sections
+        stk = si_stack(board)
+        println(io, "<h2>Stackup</h2>")
+        stk.defined || println(io, "<p class=\"note\">", hesc(first(stk.notes)), "</p>")
+        rows = [[hesc(it.name), string(it.kind), num(it.t * 1000, "%.1f"), it.kind == :copper ? "" : num(it.εr, "%.2f"),
+                 it.kind == :copper || it.tanδ == 0 ? "" : num(it.tanδ, "%.3f")] for it in stk.items]
+        print(io, "<div class=\"scroll\">"); table(io, ["Layer", "Type", "Thickness µm", "εr", "tan δ"], rows; right = [3, 4, 5]); print(io, "</div>")
+    end
+    isempty(figs(:board)) || (println(io, "<h2>Board</h2>"); gallery(:board))
 
     # ── DC
     if dcok
@@ -217,10 +234,7 @@ function write_report(path::AbstractString; board::BoardData, setup::SimSetup, d
         isempty(rl) || table(io, ["Net", "Nominal", "Min", "Max", "Max drop / rise"],
                              [[hesc(r.net), num(r.nominal, "%.3f V"), num(r.vmin, "%.5f V"), num(r.vmax, "%.5f V"),
                                num(r.maxdrop_mV, "%.2f mV")] for r in rl]; right = [2, 3, 4, 5])
-        fs = figs(:dc)
-        isempty(fs) || (print(io, "<div class=\"grid2\">");
-                        foreach(f -> print(io, "<figure><img src=\"$(f[2])\" alt=\"$(hesc(f[1]))\"><figcaption>$(hesc(f[1]))</figcaption></figure>"), fs);
-                        print(io, "</div>"))
+        gallery(:dc)
     end
 
     # ── AC
@@ -239,6 +253,7 @@ function write_report(path::AbstractString; board::BoardData, setup::SimSetup, d
                          chip(false, "", "above target " * hesc(join(["$(format_si(a, "Hz"))–$(format_si(b, "Hz"))" for (a, b) in first(bands, 2)], ", ")))])
         end
         table(io, ["Port", "Part", "Rail", "Peak |Z|", "at", "Target", ""], rows; right = [4, 5, 6])
+        gallery(:ac)
     end
 
     # ── SI
@@ -247,10 +262,7 @@ function write_report(path::AbstractString; board::BoardData, setup::SimSetup, d
         @printf(io, "<p class=\"note\">%d signal nets · %d differential pairs · %d trace cross-sections solved with a 2-D field solver · %.1f s</p>",
                 length(si.nets), length(si.pairs), si.nxs_solved, si.seconds)
         isempty(si.messages) || (print(io, "<ul class=\"msgs\">"); foreach(m -> print(io, "<li>", hesc(m), "</li>"), si.messages); print(io, "</ul>"))
-        fs = figs(:si)
-        isempty(fs) || (print(io, "<div class=\"grid2\">");
-                        foreach(f -> print(io, "<figure><img src=\"$(f[2])\" alt=\"$(hesc(f[1]))\"><figcaption>$(hesc(f[1]))</figcaption></figure>"), fs);
-                        print(io, "</div>"))
+        gallery(:si)
         imp = [i for i in si.issues if i.severity != :info]
         println(io, "<h3>Findings ($(length(imp)))</h3>")
         if isempty(imp)

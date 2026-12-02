@@ -549,6 +549,14 @@ end
     # without results it still writes a page that says so
     empty_html = read(write_report(joinpath(dir, "e.html"); board = b, setup = s), String)
     @test occursin("Run an analysis first", empty_html) && !occursin("DC analysis", empty_html)
+    # chosen sections only
+    part_html = read(write_report(joinpath(dir, "p.html"); board = b, setup = s, dc, ac, si, sections = Set([:si]),
+                                  images = [(:dc, "Voltage", png), (:si, "SI", png), (:board, "Copper F.Cu", png)]), String)
+    @test occursin("Signal integrity", part_html) && !occursin("DC analysis", part_html) && !occursin("AC analysis", part_html)
+    @test !occursin("<h2>Stackup", part_html) && !occursin("class=\"cards\"", part_html)
+    @test count("<figure>", part_html) == 2 && occursin("Copper F.Cu", part_html)
+    none_html = read(write_report(joinpath(dir, "n.html"); board = b, setup = s, dc, sections = Set{Symbol}()), String)
+    @test occursin("No analysis sections were chosen", none_html)
     @test report_path("/a/b/board.kicad_pcb") == "/a/b/board.perplex-report.html"
 end
 

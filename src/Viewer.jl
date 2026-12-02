@@ -19,6 +19,7 @@ using ..ImpedancePanel
 using ..SISolver
 using ..SIPanel
 using ..AnalysisPanel
+using ..ReportPanel
 using ..Report
 using Printf
 
@@ -447,7 +448,7 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
     end
 
     # ── right dock: inspector / view ─────────────────────────────────────────
-    tabs_r = TabBar(GridLayout(right[1, 1]), [:inspector => "Inspector", :analysis => "Analysis", :view => "View"])
+    tabs_r = TabBar(GridLayout(right[1, 1]), [:inspector => "Inspector", :analysis => "Analysis", :report => "Report", :view => "View"])
     rpanel = DynPanel(GridLayout(right[2, 1]; valign = :top, tellheight = false))
     rowgap!(right, 8)
 
@@ -545,6 +546,7 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
             tab == :analysis  ? build_analysis_panel!(p, st; run_dc! = () -> run_dc!(), run_ac! = () -> run_ac!(),
                                                       run_si! = () -> run_si!(), select! = (s, a) -> select_analysis!(s, a),
                                                       maxrows = row_budget()) :
+            tab == :report    ? build_report_panel!(p, st; write! = () -> run_report!()) :
                                 build_view_panel!(p)
         end
     end
@@ -825,37 +827,61 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
         save(path, img)
         return path
     end
-    function run_report!(; open_it::Bool = true)
+    function run_report!(; open_it::Union{Nothing,Bool} = nothing)
         dc = st.result[]; ac = st.ac_result[]; si = st.si_result[]
-        any(r -> r !== nothing && r.ok, (dc, ac, si)) || (say("[report] Run at least one analysis first (DC, AC or SI)."); return nothing)
+        okr(r) = r !== nothing && r.ok
+        any(okr, (dc, ac, si)) || (say("[report] Run at least one analysis first (DC, AC or SI)."); return nothing)
+        o = report_options(st)
+        open_it === nothing && (open_it = o.open)
+        ran = Dict(:none => true, :dc => okr(dc), :ac => okr(ac) && st.ac_freq[] > 0, :si => okr(si))
+        sections = Set(Symbol(k) for (k, _, need) in REPORT_SECTIONS if k in o.sections && ran[need])
         say("[report] Writing the report…")
         prev_mode, prev_view = st.result_mode[], bs.view[]
+        prev_on = Dict(n => st.layer_on[n][] for n in st.layer_names)
         images = Tuple{Symbol,String,String}[]
         dir = mktempdir()
+        caption(key) = key == "board" ? "Board copper" :
+            key == "dc_voltage" ? "DC voltage on $(shown_rail(st, dc))" :
+            key == "dc_drop" ? "IR drop (mV) on the simulated nets" :
+            key == "dc_density" ? "Current density (A/mm², log scale)" :
+            key == "ac_voltage" ? "AC |V| at $(format_si(st.ac_freq[], "Hz"))" :
+            key == "si_target" ? "Signal traces against their impedance targets (green ok, red outside, grey no target, magenta no reference); ◆ findings" :
+            key == "si_impedance" ? "Signal trace impedance (Zdiff where pairs run coupled), turbo scale $(join(round.(Int, si_overlay_range(si)), "–")) Ω" :
+            "Reference plane under each signal trace"
+        groups = Vector{String}[]
+        o.layout in ("combined", "both") && push!(groups, o.layers)
+        o.layout in ("per_layer", "both") && append!(groups, [[l] for l in o.layers])
         try
             set_view!(bs, :top)
-            shots = Tuple{Symbol,String,String}[]
-            if dc !== nothing && dc.ok
-                push!(shots, (:dc, "Voltage", "DC voltage on $(shown_rail(st, dc)) (top view, all layers)"),
-                             (:dc, "IR drop", "IR drop (mV) on the simulated nets"))
-            end
-            if si !== nothing && si.ok
-                push!(shots, (:si, "SI vs target", "Signal traces against their impedance targets (green ok, red outside, grey no target, magenta no reference); ◆ findings"),
-                             (:si, "SI impedance", "Signal trace impedance (Zdiff where pairs run coupled), turbo scale $(join(round.(Int, si_overlay_range(si)), "–")) Ω"))
-            end
-            for (k, (sec, mode, cap)) in enumerate(shots)
+            k = 0
+            for (key, sec, mode, _, need) in REPORT_PICTURES
+                (key in o.pictures && ran[need]) || continue
+                (sec == :board || sec in sections) || continue
                 st.result_mode[] = mode
-                push!(images, (sec, cap, capture_3d(joinpath(dir, "shot$k.png"))))
+                for grp in groups
+                    for n in st.layer_names
+                        st.layer_on[n][] = n in grp
+                    end
+                    lay = length(grp) == length(st.layer_names) ? "all layers" :
+                          length(grp) == 1 ? "layer " * grp[1] : join(grp, ", ")
+                    k += 1
+                    push!(images, (sec, caption(key) * " · " * lay, capture_3d(joinpath(dir, "shot$k.png"))))
+                end
             end
         catch err
             say("[report] could not capture the 3D view: " * sprint(showerror, err))
         finally
+            for (n, v) in prev_on
+                st.layer_on[n][] = v
+            end
             st.result_mode[] = prev_mode
             set_view!(bs, prev_view)
         end
+        isempty(images) || say("[report] $(length(images)) picture(s)")
         path = report_path(setup.board_file)
         try
-            write_report(path; board, setup = st.setup, dc, ac, si, images, version, logo = asset_path("icons", "icon_64.png"))
+            write_report(path; board, setup = st.setup, dc, ac, si, images, version, sections,
+                         logo = asset_path("icons", "icon_64.png"))
         catch err
             say("[report] ERROR: " * sprint(showerror, err))
             status.text[] = "Report failed (see console)"
@@ -873,7 +899,9 @@ function launch_viewer(board::BoardData, setup::SimSetup; on_simulate = nothing,
         end
         return path
     end
-    on(btn_report.clicks) do _; run_report!(); end
+    on(btn_report.clicks) do _
+        tabs_r.active[] == :report ? run_report!() : (tabs_r.active[] = :report)
+    end
 
     # ── console commands ─────────────────────────────────────────────────────
     function find_net(q)
